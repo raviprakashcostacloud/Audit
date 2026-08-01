@@ -1,0 +1,27 @@
+# Workstation profile — active by default via APP_PROFILE.
+#
+# Everything here is unsafe for real data, which is exactly why it lives in a separate file:
+# switching APP_PROFILE away from "dev" drops all of it at once, with nothing to remember.
+
+audit:
+  validation:
+    # Nothing is dead-lettered for being malformed. Defects are logged with the offending field
+    # name and repaired with placeholders, so a half-wired producer still flows end to end.
+    #
+    # Never in production: a placeholder such as "unknown" is indistinguishable from a real value
+    # once it is inside an immutable archive.
+    mode: LENIENT
+
+  archive:
+    # Ten records instead of ten thousand, so an object lands in MinIO immediately rather than
+    # after the five-minute age trigger.
+    flush-record-count: 10
+    flush-interval: 30s
+
+    # Seven days of genuine immutability. Objects written now cannot be deleted before then —
+    # a shorter window keeps a test run from cluttering the bucket for years.
+    retention-days: 7
+
+logging:
+  level:
+    com.teamsync.audit: DEBUG

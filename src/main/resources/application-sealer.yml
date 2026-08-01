@@ -1,0 +1,54 @@
+# Sealer profile:  --spring.profiles.active=sealer
+#
+# A batch job, not a server. It reads object storage, writes manifests, and exits — so almost
+# everything the ingest service needs is switched off here.
+
+spring:
+  main:
+    # No HTTP listener: nothing calls a CronJob, and an open port would just be surface area.
+    web-application-type: none
+    banner-mode: off
+
+  autoconfigure:
+    # The sealer never touches the search store. Excluding it means a MongoDB outage cannot stop
+    # the archive from being sealed.
+    exclude:
+      - org.springframework.boot.mongodb.autoconfigure.MongoAutoConfiguration
+      - org.springframework.boot.data.mongodb.autoconfigure.DataMongoAutoConfiguration
+
+audit:
+  ingest:
+    # Critical: the sealer must not join the consumer group, or it would take partitions away
+    # from the pods actually doing the ingesting.
+    enabled: false
+
+  search:
+    enabled: false
+
+  archive:
+    # The bucket is created and verified by the ingest service. If it is missing here, something
+    # is wrong and the run should fail rather than quietly conjure one.
+    create-bucket-if-missing: false
+
+  sealer:
+    # How far back to search for the last daily root before assuming nothing is sealed.
+    max-lookback-days: 90
+
+    # Past this delay a seal is flagged as late in the manifest — still evidence, but weaker,
+    # because an object could have been added to the window before it was sealed.
+    late-after: 2h
+
+    # seal | verify
+    mode: ${SEALER_MODE:seal}
+
+    # Empty = catch up on everything outstanding. Set an ISO date (2026-07-31) to target one day.
+    window: ${SEALER_WINDOW:}
+
+    # Verify only: re-download every object and recompute its hash. Off by default because it
+    # transfers the whole archive; turn it on for an audit, not a routine check.
+    deep-verify: ${SEALER_DEEP_VERIFY:false}
+
+logging:
+  level:
+    com.teamsync.audit.sealer: INFO
+    com.teamsync.audit: WARN

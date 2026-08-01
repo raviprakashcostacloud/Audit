@@ -1,0 +1,107 @@
+spring:
+  application:
+    name: audit-service
+
+  profiles:
+    # Switch with one env var:  APP_PROFILE=prod
+    # Anything only meant for a workstation — the /dev/events harness, lenient validation,
+    # tiny flush thresholds — lives in application-dev.yml and simply is not loaded otherwise.
+    active: ${APP_PROFILE:dev}
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${KAFKA_GROUP_ID:audit-service}
+    listener:
+      # Never set this above the partition count — extra threads simply idle.
+      # 6 pods x 5 threads = 30 = partition count.
+      concurrency: ${KAFKA_LISTENER_CONCURRENCY:1}
+
+  mongodb:
+    uri: ${MONGODB_URI:mongodb://localhost:27017/audit}
+    auto-index-creation: false   # indexes are created per monthly collection, in code
+
+  threads:
+    virtual:
+      enabled: false
+
+audit:
+  topics:
+    events: ${AUDIT_TOPIC_EVENTS:audit.events.v1}
+    search-retry: ${AUDIT_TOPIC_SEARCH_RETRY:audit.retry.search.v1}
+    dead-letter: ${AUDIT_TOPIC_DLQ:audit.dlq.v1}
+
+  archive:
+    endpoint: ${S3_ENDPOINT:http://localhost:9000}
+    bucket: ${S3_BUCKET:audit-archive}
+    access-key: ${S3_ACCESS_KEY:minioadmin}
+    secret-key: ${S3_SECRET_KEY:minioadmin}
+    region: ${S3_REGION:us-east-1}
+    path-style-access: true          # required for any non-AWS S3 implementation
+
+    # COMPLIANCE cannot be bypassed by anyone, including root. GOVERNANCE can, which defeats
+    # the purpose — only ever use it in a throwaway environment.
+    retention-mode: ${S3_RETENTION_MODE:COMPLIANCE}
+    retention-days: ${S3_RETENTION_DAYS:7}
+    create-bucket-if-missing: true
+
+    # Whichever fires first. Count alone yields useless kilobyte files at low volume because a
+    # poll splits across every partition this pod owns; time alone yields oversized objects
+    # under load.
+    flush-record-count: ${ARCHIVE_FLUSH_RECORDS:10000}
+    flush-bytes: ${ARCHIVE_FLUSH_BYTES:16777216}        # 16 MiB
+    flush-interval: ${ARCHIVE_FLUSH_INTERVAL:5m}
+    max-total-buffer-bytes: ${ARCHIVE_MAX_BUFFER_BYTES:134217728}   # 128 MiB across all partitions
+
+  search:
+    enabled: ${SEARCH_ENABLED:true}
+    collection-prefix: audit_events
+    retention-days: ${SEARCH_RETENTION_DAYS:90}
+
+  limits:
+    max-payload-bytes: 65536         # before/after combined
+    max-event-bytes: 1048576         # whole Kafka record
+    max-string-length: 256
+    max-metadata-entries: 64
+    max-clock-skew-future: 1h
+    max-event-age: 30d
+
+  validation:
+    # STRICT is the default so it cannot be forgotten. The dev profile relaxes it; production
+    # never has to opt back in.
+    mode: ${AUDIT_VALIDATION_MODE:STRICT}
+
+  masking:
+    enabled: true
+    scan-values: true
+    replacement: "***REDACTED***"
+    visible-suffix-length: 4
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+server:
+  port: ${SERVER_PORT:8088}
+  shutdown: graceful
+
+logging:
+  level:
+    com.teamsync.audit: ${LOG_LEVEL:INFO}
+    org.apache.kafka.clients.consumer.internals: WARN
+    software.amazon.awssdk.request: WARN

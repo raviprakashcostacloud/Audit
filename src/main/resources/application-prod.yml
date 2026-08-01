@@ -1,0 +1,35 @@
+# Production profile:  APP_PROFILE=prod
+#
+# The /dev/events harness is @Profile("dev") and therefore absent here — an endpoint that lets
+# anyone inject audit records would make the whole trail unprovable.
+
+spring:
+  kafka:
+    listener:
+      # Must not exceed the partition count; threads beyond it sit idle.
+      # 6 pods x 5 threads = 30 = partitions.
+      concurrency: ${KAFKA_LISTENER_CONCURRENCY:5}
+
+audit:
+  validation:
+    mode: STRICT
+
+  archive:
+    # Set to the regulatory period. Note this applies only to objects written from now on —
+    # raising it does not extend the retention of anything already stored.
+    retention-days: ${S3_RETENTION_DAYS:2555}   # 7 years
+
+    # COMPLIANCE cannot be bypassed by anyone, including root. GOVERNANCE can, which removes the
+    # only guarantee the archive exists to provide.
+    retention-mode: COMPLIANCE
+
+    # The bucket should be provisioned deliberately, with Object Lock verified, rather than
+    # appearing on first boot.
+    create-bucket-if-missing: false
+
+    flush-record-count: ${ARCHIVE_FLUSH_RECORDS:10000}
+    flush-interval: ${ARCHIVE_FLUSH_INTERVAL:5m}
+
+logging:
+  level:
+    com.teamsync.audit: INFO

@@ -1,0 +1,148 @@
+# Integrity sealer.
+#
+# A CronJob, not a Deployment — it starts, seals whatever is outstanding, and exits. Running it
+# inside the ingest pods instead would mean every replica firing the same schedule (needing leader
+# election), sealing competing with the ingest hot path for CPU and network, and a sealer fault
+# taking an ingest pod with it — stopping audit collection in order to protect audit evidence.
+
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: audit-sealer
+  labels:
+    app: audit-service
+    component: sealer
+spec:
+  # Hourly. Each run seals every closed hour it finds unsealed, so the window in which an object
+  # could be added to a period before that period is sealed stays about an hour rather than a day.
+  schedule: "5 * * * *"
+  timeZone: "Etc/UTC"
+
+  # A backfill after an outage can run long. Without Forbid, the next tick would start a second
+  # sealer racing to write the same manifests.
+  concurrencyPolicy: Forbid
+
+  # Keep failures visible. This is the signal that matters: a sealer that fails silently is worse
+  # than one that never runs, because the gap in the evidence looks identical either way.
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 7
+
+  # If the cluster is busy and a tick is missed, run it late rather than skipping it.
+  startingDeadlineSeconds: 600
+
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      # Sealing is idempotent, but an hour of retries hides a real outage. Fail and alert instead.
+      activeDeadlineSeconds: 3600
+
+      template:
+        metadata:
+          labels:
+            app: audit-service
+            component: sealer
+        spec:
+          restartPolicy: Never
+          serviceAccountName: audit-sealer
+
+          containers:
+            - name: sealer
+              image: audit-service:0.0.1-SNAPSHOT
+              args:
+                - --spring.profiles.active=sealer
+
+              env:
+                - name: S3_ENDPOINT
+                  value: "http://minio:9000"
+                - name: S3_BUCKET
+                  value: "audit-archive"
+
+                # Separate credentials from the ingest service on purpose: this identity may read
+                # every object but may only write under _manifests/. Whatever verifies the archive
+                # should not be able to write the data it is verifying.
+                - name: S3_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: audit-sealer-s3
+                      key: access-key
+                - name: S3_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: audit-sealer-s3
+                      key: secret-key
+
+                - name: SEALER_MODE
+                  value: "seal"
+
+              resources:
+                requests:
+                  cpu: "200m"
+                  memory: "512Mi"
+                limits:
+                  # Listing and metadata reads only — no object payloads are transferred, so the
+                  # footprint stays flat regardless of archive size.
+                  memory: "1Gi"
+
+              securityContext:
+                runAsNonRoot: true
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+
+---
+# Nightly deep verification: re-downloads yesterday's objects and recomputes every hash.
+#
+# Sealing trusts the checksum recorded in object metadata, which is fast but self-referential —
+# whoever could alter an object could alter its metadata too. This job is where that trust is
+# actually tested.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: audit-verifier
+  labels:
+    app: audit-service
+    component: verifier
+spec:
+  schedule: "30 3 * * *"
+  timeZone: "Etc/UTC"
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 14
+
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: audit-sealer
+          containers:
+            - name: verifier
+              image: audit-service:0.0.1-SNAPSHOT
+              args:
+                - --spring.profiles.active=sealer
+              env:
+                - name: SEALER_MODE
+                  value: "verify"
+                - name: SEALER_DEEP_VERIFY
+                  value: "true"
+                - name: S3_ENDPOINT
+                  value: "http://minio:9000"
+                - name: S3_BUCKET
+                  value: "audit-archive"
+                - name: S3_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: audit-sealer-s3
+                      key: access-key
+                - name: S3_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: audit-sealer-s3
+                      key: secret-key
+              resources:
+                requests:
+                  cpu: "500m"
+                  memory: "1Gi"
+                limits:
+                  memory: "2Gi"
